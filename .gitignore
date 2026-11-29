@@ -7,3 +7,5 @@ dist/
 *.pem
 *.p12
 *.pfx
+.env.example
+.env.example
