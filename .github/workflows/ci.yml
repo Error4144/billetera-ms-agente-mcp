@@ -29,9 +29,20 @@ jobs:
         run: node --env-file=.env.example dist/main.js --check-config
       - name: Construir imagen de verificación
         run: docker build --tag billetera-ms-agente-mcp:ci .
-      - name: Probar REST y MCP desde el contenedor
+      - name: Verificar configuración de producción en Docker
+        run: |
+          for setting in FINANCIAL_DATA_MODE=mock LLM_PROVIDER=mock; do
+            status=0
+            docker run --rm --env "$setting" billetera-ms-agente-mcp:ci node dist/main.js --check-config || status=$?
+            test "$status" -eq 1
+          done
+      - name: Probar REST y MCP desde el contenedor de producción
         run: |
           docker run --detach --name billetera-ms-agente-mcp-ci --publish 127.0.0.1:3000:3000 billetera-ms-agente-mcp:ci
           trap 'docker rm --force billetera-ms-agente-mcp-ci' EXIT
-          curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:3000/health
+          curl --fail --silent --show-error --max-time 3 --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/health
           MCP_TEST_URL=http://127.0.0.1:3000 node --test test/http.integration.test.cjs
+      - name: Probar el flujo de demostración con JWT en Docker
+        env:
+          MCP_AUTH_DEMO_IMAGE: billetera-ms-agente-mcp:ci
+        run: node --test --test-name-pattern='credencial interna válida vincula' test/internal-auth.integration.test.cjs

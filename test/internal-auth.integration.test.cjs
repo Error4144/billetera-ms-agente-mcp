@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict')
-const { generateKeyPairSync } = require('node:crypto')
+const { execFileSync } = require('node:child_process')
+const { generateKeyPairSync, randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const { test } = require('node:test')
+const { setTimeout: delay } = require('node:timers/promises')
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js')
 const { SignJWT } = require('jose')
@@ -34,6 +36,32 @@ async function start(t, env = mockEnv, provider) {
   server.listen(0, settings.host)
   await once(server, 'listening')
   return `http://${settings.host}:${server.address().port}`
+}
+
+async function startDemo(t) {
+  const image = process.env.MCP_AUTH_DEMO_IMAGE
+  if (!image) return start(t)
+
+  const name = `billetera-mcp-demo-${randomUUID()}`
+  const docker = (args, env = process.env) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20_000, env }).trim()
+  const settings = { ...mockEnv, ...authEnv, NODE_ENV: 'development', INTERNAL_JWT_PUBLIC_KEY: pem.replaceAll('\n', '\\n') }
+  const envArgs = Object.keys(settings).flatMap((key) => ['--env', key])
+  docker(['run', '--detach', '--rm', '--name', name, '--publish', '127.0.0.1::3000', ...envArgs, image], {
+    ...process.env, ...settings,
+  })
+  t.after(() => { docker(['stop', '--timeout', '5', name]) })
+
+  const url = `http://${docker(['port', name, '3000/tcp'])}`
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const response = await fetch(new URL('/health', url), { signal: AbortSignal.timeout(500) }).catch(() => null)
+    if (response?.ok) {
+      await response.json()
+      return url
+    }
+    await response?.body?.cancel()
+    await delay(250)
+  }
+  throw new Error('El contenedor de demostración no respondió a /health')
 }
 
 function post(url, path, body, token, headers = {}) {
@@ -70,27 +98,51 @@ async function checkUnauthorized(response, token) {
 }
 
 test('la credencial interna válida vincula REST y MCP a la cuenta firmada', async (t) => {
-  const url = await start(t)
+  const url = await startDemo(t)
+  const health = await fetch(new URL('/health', url))
+  assert.equal(health.status, 200)
+  const healthBody = await health.json()
+  assert.deepEqual(healthBody, { status: 'ok', service: 'ms-agente-mcp' })
+  t.diagnostic(`GET /health 200 ${JSON.stringify(healthBody)}`)
+
+  await checkUnauthorized(await query(url))
+  await checkUnauthorized(await post(url, '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_balance' } },
+    undefined, { Accept: 'application/json, text/event-stream' }))
+  t.diagnostic('REST y MCP sin credencial: HTTP 401')
+
   const token = await sign({ account_id: 'demo-negative' })
+  const otherToken = await sign({ sub: 'subject-test-b', account_id: 'demo-account' })
   const identity = await verifyInternalIdentity(`Bearer ${token}`, readAgentSettings(authEnv).auth)
   assert.deepEqual(identity, { subject: 'subject-test-a', accountId: 'demo-negative' })
   assert.ok(Object.isFrozen(identity))
 
-  const response = await query(url, token)
+  const [response, otherResponse] = await Promise.all([query(url, token), query(url, otherToken)])
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
   const body = await response.json()
   assert.match(body.answer, /-3\.000 CLP/)
   assert.equal(body.source, 'simulated')
   assert.doesNotMatch(JSON.stringify(body), /subject-test|demo-negative/)
+  assert.equal(otherResponse.status, 200)
+  const otherBody = await otherResponse.json()
+  assert.match(otherBody.answer, /10\.000 CLP/)
+  t.diagnostic(`POST /agent/query en paralelo, cuenta A ${JSON.stringify(body)}`)
+  t.diagnostic(`POST /agent/query en paralelo, cuenta B ${JSON.stringify(otherBody)}`)
 
   const client = await connect(t, url, token)
   const { tools } = await client.listTools()
-  assert.deepEqual(tools.map(({ name }) => name).sort(), ['diagnostico', 'get_balance', 'get_financial_summary'])
+  const names = tools.map(({ name }) => name).sort()
+  assert.deepEqual(names, ['diagnostico', 'get_balance', 'get_financial_summary'])
+  t.diagnostic(`MCP tools/list ${JSON.stringify(names)}`)
+  const diagnostic = await client.callTool({ name: 'diagnostico' })
+  assert.deepEqual(diagnostic.structuredContent, healthBody)
   const balance = await client.callTool({ name: 'get_balance' })
   assert.equal(balance.structuredContent.availableBalanceClp, -3000)
   const summary = await client.callTool({ name: 'get_financial_summary', arguments: { startDate: '2026-11-01', endDate: '2026-11-30' } })
   assert.equal(summary.structuredContent.periodBalanceClp, -3000)
+  t.diagnostic(`diagnostico ${JSON.stringify(diagnostic.structuredContent)}`)
+  t.diagnostic(`get_balance ${JSON.stringify(balance.structuredContent)}`)
+  t.diagnostic(`get_financial_summary ${JSON.stringify(summary.structuredContent)}`)
 })
 
 test('REST y MCP exigen la misma credencial y dejan health disponible', async (t) => {

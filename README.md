@@ -1,6 +1,23 @@
 # Agente MCP de Billetera Virtual
 
-El servicio ofrece `GET /health` y MCP Streamable HTTP en `/mcp`. Para probar las herramientas financieras localmente con datos ficticios, usa Node.js 22 y ejecuta estos comandos en PowerShell.
+El agente de Billetera Virtual responde consultas de saldo y resumen en CLP. Expone `POST /agent/query` para el futuro BFF GraphQL, `GET /health` para diagnóstico y `/mcp` mediante Streamable HTTP para clientes MCP.
+
+## Arquitectura y alcance
+
+- El servidor HTTP nativo de Node enruta REST y MCP. La verificación JWT, cuando está habilitada, vincula la cuenta al contexto de cada solicitud.
+- El agente REST valida la intención propuesta por el LLM y ejecuta una herramienta a través del cliente oficial MCP con transporte en memoria. El mismo servidor MCP registra las herramientas del endpoint `/mcp`. Los servicios financieros calculan los agregados a través de `FinancialDataSource` y el servidor usa esos valores para redactar las cifras.
+- Los adaptadores actuales son una fuente financiera ficticia, un LLM determinista de desarrollo y un cliente compatible con OpenAI Chat Completions. La implementación usa Node.js 22, TypeScript, SDK MCP, Zod, `jose`, el ejecutor de pruebas de Node y Docker multietapa.
+
+| Estado | Capacidades |
+| --- | --- |
+| Implementado y verificado | REST y MCP, diagnóstico, saldo y resumen con datos ficticios, flujo de consulta con LLM simulado, validación JWT con claves efímeras y aislamiento de cuentas. |
+| Implementado, pendiente de integración externa | Adaptador compatible con OpenAI, probado con respuestas HTTP controladas. Verificador JWT del agente, pendiente de integración con el BFF que emitirá la credencial. |
+| Contratos propuestos | Perfil JWT interno para el BFF y contrato de lectura de movimientos para MS Transacciones. |
+| Fuera del MVP | Escritura de transacciones, almacenamiento propio, memoria conversacional, OAuth completo y despliegue continuo o Kubernetes independiente. |
+
+## Instalación y ejecución local
+
+Usa Node.js 22.12 o superior. Estos comandos de PowerShell arrancan el servicio con datos ficticios. En Bash, usa `npm` y `export` para las variables de entorno.
 
 ```powershell
 npm.cmd ci
@@ -9,6 +26,7 @@ $env:NODE_ENV = 'development'
 $env:FINANCIAL_DATA_MODE = 'mock'
 $env:FINANCIAL_MOCK_ACCOUNT_ID = 'demo-account'
 $env:LLM_PROVIDER = 'mock'
+$env:INTERNAL_AUTH_MODE = 'off'
 npm.cmd start
 ```
 
@@ -18,9 +36,11 @@ Con la configuración predeterminada, las consultas financieras están deshabili
 
 `POST /agent/query` recibe `application/json` y un único campo obligatorio `question` de 1 a 1000 caracteres después de quitar espacios en los extremos. El servidor admite hasta 8 KiB y cuatro consultas simultáneas por proceso. Las consultas de resumen requieren dos fechas civiles en formato `AAAA-MM-DD`, en orden cronológico. Las solicitudes deben usar un `Host` permitido y llegar sin `Origin`.
 
+`GET /health` devuelve `200` y `{ "status": "ok", "service": "ms-agente-mcp" }`. Mide que el proceso HTTP responda. La disponibilidad del LLM y de la fuente financiera se comprueba al usar la ruta correspondiente.
+
 ```powershell
-Invoke-RestMethod http://127.0.0.1:3000/agent/query -Method Post -ContentType 'application/json' -Body '{"question":"¿Cuánto dinero tengo disponible?"}'
-Invoke-RestMethod http://127.0.0.1:3000/agent/query -Method Post -ContentType 'application/json' -Body '{"question":"Resume mis ingresos y gastos del 2026-11-01 al 2026-11-30."}'
+Invoke-RestMethod http://127.0.0.1:3000/agent/query -Method Post -ContentType 'application/json; charset=utf-8' -Body '{"question":"¿Cuánto dinero tengo disponible?"}'
+Invoke-RestMethod http://127.0.0.1:3000/agent/query -Method Post -ContentType 'application/json; charset=utf-8' -Body '{"question":"Resume mis ingresos y gastos del 2026-11-01 al 2026-11-30."}'
 ```
 
 Una respuesta de saldo con ambos adaptadores simulados tiene esta forma.
@@ -65,7 +85,34 @@ docker build -t billetera-ms-agente-mcp:local .
 docker run --rm -p 127.0.0.1:3000:3000 -e NODE_ENV=development -e FINANCIAL_DATA_MODE=mock -e LLM_PROVIDER=mock billetera-ms-agente-mcp:local
 ```
 
-La suite con cobertura se ejecuta con `npm.cmd run test:coverage`. El adaptador OpenAI se prueba con un transporte HTTP inyectado en la suite. Un entorno de desarrollo con una credencial autorizada puede verificar el proveedor externo usando únicamente el adaptador financiero ficticio.
+## Pruebas y demostración en Docker
+
+```powershell
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run test:coverage
+node --env-file=.env.example dist/main.js --check-config
+npm.cmd audit
+```
+
+Para ejecutar toda la demostración en un contenedor con JWT y adaptadores simulados, usa la siguiente prueba de integración. No requiere API key. Genera una clave ES256 efímera en memoria, configura solo la clave pública dentro del contenedor y lo elimina al terminar. Requiere que el motor Docker esté disponible.
+
+```powershell
+npm.cmd ci
+npm.cmd run build
+docker build -t billetera-ms-agente-mcp:local .
+$env:MCP_AUTH_DEMO_IMAGE = 'billetera-ms-agente-mcp:local'
+node --test --test-name-pattern='credencial interna válida vincula' test/internal-auth.integration.test.cjs
+Remove-Item Env:MCP_AUTH_DEMO_IMAGE
+```
+
+La prueba arranca la imagen en un puerto de loopback y muestra `GET /health` con `200`, `401` en REST y MCP sin JWT y dos respuestas REST simultáneas con saldos ficticios de `-3.000 CLP` y `10.000 CLP`. También muestra el descubrimiento con el cliente oficial de MCP y los resultados de `diagnostico`, `get_balance` y `get_financial_summary`.
+
+GitHub Actions ejecuta instalación reproducible, typecheck, pruebas, cobertura mínima de líneas del 60 %, validación de `.env.example`, construcción de la imagen y pruebas Docker de producción y desarrollo. Es integración continua. La publicación de la imagen y su despliegue quedan a cargo de la infraestructura compartida.
+
+Para esa infraestructura, configura el puerto interno `3000`, la comprobación `GET /health`, los hosts de servicio en `MCP_ALLOWED_HOSTS` y el transporte interno con TLS. Conserva `NODE_ENV=production` y habilita el verificador JWT con los valores acordados con el BFF. Inyecta cualquier credencial LLM en tiempo de ejecución. La imagen final ejecuta como usuario `node` y contiene solo el JavaScript compilado y las dependencias de producción.
+
+El adaptador OpenAI se prueba con respuestas HTTP controladas. Un entorno de desarrollo con una credencial autorizada puede verificar el proveedor externo usando únicamente datos ficticios. Las consultas de resumen requieren fechas explícitas y la autorización, la rotación de claves y el acceso a transacciones reales deben acordarse antes de activar datos reales.
 
 ## Contratos MCP
 

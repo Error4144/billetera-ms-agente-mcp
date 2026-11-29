@@ -40,6 +40,19 @@ test('la ruta REST devuelve el estado y distingue rutas y métodos inválidos', 
   assert.deepEqual(await missing.json(), { error: 'Ruta no encontrada' })
 })
 
+test('la consulta REST sin proveedor configurado devuelve 503 sin datos financieros', async () => {
+  const response = await fetch(new URL('/agent/query', baseUrl), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: 'Saldo disponible' }),
+  })
+  assert.equal(response.status, 503)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), {
+    error: { code: 'llm_unavailable', message: 'El proveedor de IA no está disponible o configurado.' },
+  })
+})
+
 test('un cliente MCP oficial inicializa, descubre y ejecuta diagnostico', async (t) => {
   const client = new Client({ name: 'prueba-ms-agente-mcp', version: '0.1.0' })
   const transport = new StreamableHTTPClientTransport(new URL('/mcp', baseUrl))
