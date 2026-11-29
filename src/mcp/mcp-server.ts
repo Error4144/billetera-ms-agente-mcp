@@ -4,8 +4,16 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import type { AgentService } from '../agent/agent-service.js'
 import { SERVICE_INFO } from '../config/settings.js'
 import { sendJson } from '../http/json-response.js'
+import { isAllowedServerRequest } from '../http/request-access.js'
 import { registerDiagnosticTool } from './tools/diagnostic.js'
 import { registerFinancialTools } from './tools/financial.js'
+
+export function createMcpServer(agent: AgentService) {
+  const server = new McpServer(SERVICE_INFO)
+  registerDiagnosticTool(server, agent)
+  registerFinancialTools(server, agent)
+  return server
+}
 
 export async function handleMcpRequest(
   request: IncomingMessage,
@@ -13,9 +21,7 @@ export async function handleMcpRequest(
   agent: AgentService,
   allowedHosts: readonly string[],
 ) {
-  const hostname = request.headers.host?.toLowerCase().replace(/:\d{1,5}$/, '')
-  // El endpoint está destinado a clientes MCP que se conectan desde un servidor.
-  if (!hostname || !allowedHosts.includes(hostname) || request.headers.origin !== undefined) {
+  if (!isAllowedServerRequest(request, allowedHosts)) {
     sendJson(response, 403, { jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Acceso denegado' } })
     return
   }
@@ -26,9 +32,7 @@ export async function handleMcpRequest(
     return
   }
 
-  const server = new McpServer(SERVICE_INFO)
-  registerDiagnosticTool(server, agent)
-  registerFinancialTools(server, agent)
+  const server = createMcpServer(agent)
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

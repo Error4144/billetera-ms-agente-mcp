@@ -1,5 +1,8 @@
 import { isIP } from 'node:net'
 import { DEFAULT_MOCK_ACCOUNT_ID, isMockAccount } from '../adapters/mock-financial-data-source.js'
+import { readLlmSettings, SettingsError, type LlmSettings } from './llm-settings.js'
+
+export { SettingsError } from './llm-settings.js'
 
 export const SERVICE_INFO = { name: 'ms-agente-mcp', version: '0.1.0' } as const
 
@@ -7,12 +10,11 @@ export type AgentSettings = {
   host: string
   port: number
   allowedMcpHosts: readonly string[]
+  llm: LlmSettings
 } & (
   | { financialDataMode: 'disabled' }
   | { financialDataMode: 'mock'; mockAccountId: string }
 )
-
-export class SettingsError extends Error {}
 
 const localHosts = ['localhost', '127.0.0.1', '[::1]']
 const hostnamePattern = /^[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)*$/
@@ -38,7 +40,8 @@ export function readAgentSettings(env: NodeJS.ProcessEnv): AgentSettings {
   if (financialDataMode !== 'disabled' && financialDataMode !== 'mock') {
     throw new SettingsError('FINANCIAL_DATA_MODE debe ser disabled o mock')
   }
-  if (financialDataMode === 'disabled') return { host, port, allowedMcpHosts, financialDataMode }
+  const llm = readLlmSettings(env)
+  if (financialDataMode === 'disabled') return { host, port, allowedMcpHosts, financialDataMode, llm }
   if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {
     throw new SettingsError('FINANCIAL_DATA_MODE=mock requiere NODE_ENV=development o NODE_ENV=test')
   }
@@ -48,7 +51,7 @@ export function readAgentSettings(env: NodeJS.ProcessEnv): AgentSettings {
     throw new SettingsError('FINANCIAL_MOCK_ACCOUNT_ID debe identificar una cuenta ficticia conocida')
   }
 
-  return { host, port, allowedMcpHosts, financialDataMode, mockAccountId }
+  return { host, port, allowedMcpHosts, financialDataMode, mockAccountId, llm }
 }
 
 function isBracketedIPv6(value: string): boolean {

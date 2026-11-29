@@ -17,24 +17,41 @@ const periodInput = z.strictObject(periodFields).refine(({ startDate, endDate })
 })
 const annotations = { readOnlyHint: true, openWorldHint: false }
 
-export function registerFinancialTools(server: McpServer, agent: AgentService) {
-  server.registerTool('get_balance', {
-    description: 'Consulta el saldo en pesos chilenos de la cuenta vinculada por el servidor.',
-    inputSchema: z.strictObject({}),
-    outputSchema: { ...totalFields, availableBalanceClp: z.int() },
-    annotations,
-  }, () => financialResult(() => agent.getBalance()))
-
-  server.registerTool('get_financial_summary', {
-    description: 'Resume los movimientos de la cuenta vinculada por el servidor. Usa fechas YYYY-MM-DD de Chile (America/Santiago), con ambos días incluidos.',
-    inputSchema: periodInput,
-    outputSchema: {
+export const financialToolSchemas = {
+  get_balance: {
+    input: z.strictObject({}),
+    output: z.strictObject({ ...totalFields, availableBalanceClp: z.int() }),
+  },
+  get_financial_summary: {
+    input: periodInput,
+    output: z.strictObject({
       ...periodFields,
       ...totalFields,
       periodBalanceClp: z.int(),
       movementCount: z.int().nonnegative(),
       expensesByCategory: z.array(z.object({ category: z.string(), amountClp: z.int().positive() })),
-    },
+    }),
+  },
+}
+
+export function isFinancialTool(name: string): name is keyof typeof financialToolSchemas {
+  return name === 'get_balance' || name === 'get_financial_summary'
+}
+
+export function registerFinancialTools(server: McpServer, agent: AgentService) {
+  const balance = financialToolSchemas.get_balance
+  const summary = financialToolSchemas.get_financial_summary
+  server.registerTool('get_balance', {
+    description: 'Consulta el saldo en pesos chilenos de la cuenta vinculada por el servidor.',
+    inputSchema: balance.input,
+    outputSchema: balance.output,
+    annotations,
+  }, () => financialResult(() => agent.getBalance()))
+
+  server.registerTool('get_financial_summary', {
+    description: 'Resume los movimientos de la cuenta vinculada por el servidor. Usa fechas YYYY-MM-DD de Chile (America/Santiago), con ambos días incluidos.',
+    inputSchema: summary.input,
+    outputSchema: summary.output,
     annotations,
   }, (period) => financialResult(() => agent.getFinancialSummary(period)))
 }
