@@ -261,12 +261,13 @@ test('Chat Completions envía solo contexto proyectado y agregados, y el servido
 })
 
 test('maneja JSON, esquemas y estados HTTP inválidos de Chat Completions', async (t) => {
-  const replies = [Response.json({ detail: 'privado' }, { status: 429 }), new Response('inválido'), Response.json({ choices: [] })]
+  const replies = [Response.json({ detail: 'privado' }, { status: 429 }), new Response('inválido'), Response.json({ choices: [] }),
+    Response.json({ choices: [{ message: { content: 'x'.repeat(65536) } }] })]
   const provider = new OpenAiLlmProvider({ baseUrl: 'https://provider.invalid/v1', apiKey: 'test-only-key', model: 'test-model' },
     async () => replies.shift())
   const url = await start(t, mockSettings, provider)
   await assertError(await post(url, { question: balanceQuestion }), 503, 'llm_unavailable')
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     await assertError(await post(url, { question: balanceQuestion }), 502, 'invalid_llm_response')
   }
 })

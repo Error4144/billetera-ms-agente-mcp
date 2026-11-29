@@ -8,6 +8,8 @@ interface OpenAiSettings {
   model: string
 }
 
+const maxResponseBytes = 64 * 1024
+
 const completionSchema = z.object({
   choices: z.array(z.object({
     message: z.object({
@@ -61,10 +63,7 @@ export class OpenAiLlmProvider implements LlmProvider {
       throw new Error('Proveedor LLM no disponible')
     }
 
-    const payload: unknown = await response.json().catch(() => {
-      signal.throwIfAborted()
-      throw new InvalidLlmResponseError()
-    })
+    const payload = await readCompletion(response, signal)
     const parsed = completionSchema.safeParse(payload)
     if (!parsed.success) throw new InvalidLlmResponseError()
 
@@ -73,5 +72,30 @@ export class OpenAiLlmProvider implements LlmProvider {
       content: message.content ?? null,
       calls: message.tool_calls?.map(({ id, function: call }) => ({ id, ...call })) ?? [],
     }
+  }
+}
+
+async function readCompletion(response: Response, signal: AbortSignal): Promise<unknown> {
+  const reader = response.body?.getReader()
+  if (!reader) throw new InvalidLlmResponseError()
+  const chunks: Uint8Array[] = []
+  let length = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      length += value.byteLength
+      if (length > maxResponseBytes) {
+        await reader.cancel()
+        throw new InvalidLlmResponseError()
+      }
+      chunks.push(value)
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, length)))
+  } catch {
+    signal.throwIfAborted()
+    throw new InvalidLlmResponseError()
+  } finally {
+    reader.releaseLock()
   }
 }

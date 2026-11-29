@@ -13,20 +13,18 @@ const noInformation = 'No dispongo de información para responder esa consulta d
 
 export class AgentQueryService {
   constructor(
-    private readonly agent: AgentService,
     private readonly provider: LlmProvider | undefined,
-    private readonly allowSimulatedData: boolean,
     private readonly timeoutMs: number,
   ) {}
 
-  async query(question: string, clientSignal: AbortSignal) {
+  async query(question: string, clientSignal: AbortSignal, agent: AgentService | undefined) {
     const projected = projectQuestion(question)
     const provider = this.provider
     if (!provider) throw new QueryFailure('llm_unavailable')
-    if (!this.allowSimulatedData) throw new QueryFailure('forbidden')
+    if (!agent) throw new QueryFailure('forbidden')
 
     const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(this.timeoutMs)])
-    const server = createMcpServer(this.agent)
+    const server = createMcpServer(agent)
     const client = new Client({ name: 'billetera-agent-rest', version: '0.1.0' })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     const options = { signal, timeout: this.timeoutMs }

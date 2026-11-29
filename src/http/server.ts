@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { MockFinancialDataSource } from '../adapters/mock-financial-data-source.js'
+import { isMockAccount, MockFinancialDataSource } from '../adapters/mock-financial-data-source.js'
 import { AgentService } from '../agent/agent-service.js'
 import { AgentQueryService } from '../agent/query-service.js'
+import { verifyInternalIdentity } from '../auth/internal-jwt.js'
 import type { AgentSettings } from '../config/settings.js'
 import type { LlmSettings } from '../config/llm-settings.js'
 import { MockLlmProvider } from '../llm/mock-provider.js'
@@ -11,26 +12,53 @@ import { handleMcpRequest } from '../mcp/mcp-server.js'
 import { handleHealth } from './health-controller.js'
 import { sendJson } from './json-response.js'
 import { createQueryController } from './query-controller.js'
+import { isAllowedServerRequest, sendAccessFailure } from './request-access.js'
 
 export function createHttpServer(settings: AgentSettings, provider = createLlmProvider(settings.llm)) {
-  const financialContext = settings.financialDataMode === 'mock'
-    ? { accountId: settings.mockAccountId, dataSource: new MockFinancialDataSource() }
+  const mockData = settings.financialDataMode === 'mock' ? new MockFinancialDataSource() : undefined
+  const localMockAccount = settings.auth.mode === 'off' && settings.financialDataMode === 'mock'
+    ? settings.mockAccountId
     : undefined
-  const agent = new AgentService(financialContext)
-  const query = new AgentQueryService(agent, provider, settings.financialDataMode === 'mock', settings.llm.timeoutMs)
-  const handleQuery = createQueryController(query, settings.allowedMcpHosts)
+  const handleQuery = createQueryController(new AgentQueryService(provider, settings.llm.timeoutMs))
 
   const route = async (request: IncomingMessage, response: ServerResponse) => {
-    switch (request.url?.split('?', 1)[0]) {
+    const path = request.url?.split('?', 1)[0]
+    switch (path) {
       case '/health':
         handleHealth(request, response)
         break
       case '/mcp':
-        await handleMcpRequest(request, response, agent, settings.allowedMcpHosts)
+      case '/agent/query': {
+        const isMcp = path === '/mcp'
+        const auth = settings.auth
+        if (!isAllowedServerRequest(request, settings.allowedMcpHosts)) {
+          sendAccessFailure(response, 403, isMcp)
+          break
+        }
+
+        let accountId = localMockAccount
+        if (auth.mode === 'jwt') {
+          const tokens = request.headersDistinct.authorization
+          const identity = await verifyInternalIdentity(tokens?.length === 1 ? tokens[0] : undefined, auth)
+          if (!identity) {
+            sendAccessFailure(response, 401, isMcp)
+            break
+          }
+          accountId = identity.accountId
+        }
+
+        const untrustedIdentity = request.headers['x-account-id'] !== undefined || request.headers['x-user-id'] !== undefined
+        if ((untrustedIdentity && (!isMcp || auth.mode === 'jwt')) || (mockData && accountId && !isMockAccount(accountId))) {
+          sendAccessFailure(response, 403, isMcp)
+          break
+        }
+
+        // Solo se comparte el adaptador ficticio. La cuenta y la instancia del agente pertenecen a esta solicitud.
+        const agent = mockData && accountId ? new AgentService(Object.freeze({ accountId, dataSource: mockData })) : undefined
+        if (isMcp) await handleMcpRequest(request, response, agent ?? new AgentService())
+        else await handleQuery(request, response, agent)
         break
-      case '/agent/query':
-        await handleQuery(request, response)
-        break
+      }
       default:
         sendJson(response, 404, { error: 'Ruta no encontrada' })
     }

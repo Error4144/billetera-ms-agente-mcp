@@ -12,7 +12,7 @@ $env:LLM_PROVIDER = 'mock'
 npm.cmd start
 ```
 
-Con la configuración predeterminada, las consultas financieras están deshabilitadas. En modo `mock`, `FINANCIAL_MOCK_ACCOUNT_ID` selecciona una cuenta ficticia para todo el proceso. Las opciones son `demo-account` (predeterminada), `demo-empty` y `demo-negative`. El modo `mock` solo se admite con `NODE_ENV=development` o `NODE_ENV=test`.
+Con la configuración predeterminada, las consultas financieras están deshabilitadas. En modo `mock` con `INTERNAL_AUTH_MODE=off`, `FINANCIAL_MOCK_ACCOUNT_ID` selecciona una cuenta ficticia local. Las opciones son `demo-account` (predeterminada), `demo-empty` y `demo-negative`. Con JWT, cada solicitud selecciona su cuenta mediante el claim firmado `account_id`. El modo `mock` solo se admite con `NODE_ENV=development` o `NODE_ENV=test`.
 
 ## Consultas REST
 
@@ -40,12 +40,13 @@ Una respuesta de saldo con ambos adaptadores simulados tiene esta forma.
 | HTTP | Motivo |
 | --- | --- |
 | `400`, `413`, `415` | JSON o pregunta inválidos, cuerpo demasiado grande o tipo de contenido incorrecto. |
+| `401` | JWT interno ausente o inválido cuando `INTERNAL_AUTH_MODE=jwt`. |
 | `403` | `Host` u `Origin` no permitido, selección externa de cuenta o datos financieros sin acceso habilitado. |
 | `405`, `429` | Método distinto de `POST` o límite simultáneo alcanzado. |
 | `502` | Respuesta del modelo o MCP inválida, herramienta o argumentos fuera del contrato, o límite de ejecución superado. |
 | `503`, `504` | Proveedor sin configurar o no disponible, o tiempo límite excedido. |
 
-El cliente oficial MCP usa el transporte oficial en memoria para inicializar, descubrir y llamar a las herramientas registradas por el servidor. El modelo recibe vocabulario financiero filtrado, fechas y los resultados agregados pertinentes. El servidor limita cada consulta a una herramienta de solo lectura y dos turnos del modelo, sin reintentos. El modelo puede elegir una apertura de una lista corta y el servidor construye las cifras directamente a partir del resultado MCP validado.
+El cliente oficial MCP usa el transporte oficial en memoria para inicializar, descubrir y llamar a las herramientas registradas con la cuenta autorizada para esa solicitud. El modelo recibe vocabulario financiero filtrado, fechas y resultados agregados. El servidor limita cada consulta a una herramienta de solo lectura y dos turnos del modelo, sin reintentos. También limita la respuesta del proveedor a 64 KiB. El modelo puede elegir una apertura de una lista corta y el servidor construye las cifras directamente a partir del resultado MCP validado.
 
 ## Proveedor LLM y Docker
 
@@ -81,6 +82,54 @@ La suite con cobertura se ejecuta con `npm.cmd run test:coverage`. El adaptador 
 
 ## Integración futura con el BFF y transacciones
 
-El BFF deberá autenticar al usuario y transmitir su identidad y el alcance de cuenta mediante una credencial interna verificable. El agente deberá verificar esa credencial y autorizar la cuenta en cada solicitud REST o MCP antes de generar el contexto financiero. Los argumentos y cabeceras de cuenta enviados libremente por el cliente carecen de autoridad. El servidor actual construye el contexto financiero exclusivamente a partir de la cuenta ficticia configurada. Hasta integrar ese contrato, el endpoint REST deniega el acceso financiero cuando el modo de datos simulados está deshabilitado.
+### BFF GraphQL y autenticación interna propuesta
 
-El contrato interno mínimo para transacciones es `FinancialDataSource.listMovements(accountId)` con un `accountId` derivado del contexto autorizado. El adaptador deberá entregar los movimientos contabilizados de esa cuenta, con fecha civil de Santiago, tipo `income` o `expense`, monto CLP entero positivo y categoría en cada gasto. Un resultado vacío representa una cuenta autorizada sin movimientos. Los fallos de autorización o del proveedor deben llegar como errores. El adaptador declarará `origin: 'real'` cuando se habilite esa integración. Esta fase bloquea ese origen antes de consultar el proveedor. El contrato de red y la paginación se acordarán con el equipo de transacciones.
+**Pendiente de aprobación por el responsable del BFF.** El agente ya implementa la verificación del perfil propuesto. El BFF deberá autenticar al usuario y comprobar su permiso sobre la cuenta antes de firmar una credencial de servicio separada de la credencial pública del usuario. El agente confía en esa comprobación solo después de validar el JWT. Los identificadores que lleguen en el cuerpo, una cabecera arbitraria, la pregunta o los argumentos de una herramienta carecen de autoridad.
+
+| Elemento | Perfil propuesto |
+| --- | --- |
+| Transporte | `Authorization: Bearer <JWT_INTERNO>` sobre una conexión interna protegida con TLS. |
+| Cabecera JWT | `alg: ES256` y `typ: wallet-internal+jwt`. El BFF conserva la clave privada P-256. El agente verifica con una clave pública configurada por despliegue. |
+| Destinatario | `iss` y `aud` coinciden con la configuración del servicio. `aud` debe ser una sola cadena. |
+| Identidad y permiso | `sub` identifica al usuario autenticado, `account_id` la cuenta autorizada y `scope` vale `wallet:read`. Los dos identificadores son opacos y admiten hasta 128 caracteres ASCII (`A–Z`, `a–z`, dígitos, `.`, `_`, `:`, `-`), comenzando por letra o dígito. |
+| Vigencia | `iat` y `exp` son segundos Unix enteros. Vigencia máxima de 300 segundos. Se comprueban la expiración, la emisión y `nbf` cuando está presente. El encabezado de autorización admite hasta 4096 caracteres. |
+
+Con `INTERNAL_AUTH_MODE=jwt`, `POST /agent/query` y cada solicitud HTTP a `/mcp` requieren el JWT, incluso para inicializar o descubrir herramientas. Una credencial inválida devuelve `401` y `WWW-Authenticate: Bearer realm="wallet-internal"`. Una cuenta sin acceso disponible devuelve `403` en REST. `GET /health` sigue disponible sin credencial. Los cuerpos y respuestas REST mantienen el contrato de la sección anterior.
+
+La URL local es `http://127.0.0.1:3000`. Para la integración, el BFF configurará la URL interna acordada y su hostname deberá estar en `MCP_ALLOWED_HOSTS`. Ejemplo de llamada desde el BFF con el token interno ya emitido.
+
+```typescript
+const response = await fetch(new URL('/agent/query', agentBaseUrl), {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${internalJwt}` },
+  body: JSON.stringify({ question: '¿Cuánto dinero tengo disponible?' }),
+})
+```
+
+| Variable | Uso |
+| --- | --- |
+| `HTTP_HOST`, `HTTP_PORT` | Dirección y puerto de escucha. Localmente `127.0.0.1:3000`. |
+| `MCP_ALLOWED_HOSTS` | Hosts admitidos para REST y MCP, separados por comas y sin esquema ni puerto. |
+| `INTERNAL_AUTH_MODE` | `off` por defecto, o `jwt` para exigir la credencial interna. |
+| `INTERNAL_JWT_ISSUER`, `INTERNAL_JWT_AUDIENCE` | Valores exactos a acordar con el BFF. Ambos obligatorios en modo `jwt`. |
+| `INTERNAL_JWT_PUBLIC_KEY` | PEM SPKI de la clave pública P-256. Acepta saltos de línea reales o `\n` literales. Obligatoria en modo `jwt`. |
+| `FINANCIAL_DATA_MODE`, `FINANCIAL_MOCK_ACCOUNT_ID` | `disabled` por defecto. En modo `mock` sin JWT, selecciona la cuenta ficticia local. |
+
+En desarrollo se puede ejecutar el servicio en loopback con ambos adaptadores simulados y autenticación apagada. Las pruebas de JWT emplean claves e identidades generadas para el proceso de pruebas. Un LLM externo con datos simulados exige loopback o JWT. En producción se rechazan ambos adaptadores simulados. Sin configuración adicional, producción conserva el diagnóstico y mantiene bloqueadas las consultas financieras. La habilitación de datos reales depende del contrato de identidad, la configuración de TLS y el adaptador de transacciones. La rotación de clave y los límites distribuidos se acordarán al integrar el BFF.
+
+### MS Transacciones
+
+El punto de extensión es `FinancialDataSource.listMovements(accountId)`. Cuando exista un contrato de red confirmado, el servidor deberá construir el adaptador con la identidad verificada y pasarle únicamente la cuenta autorizada para esa solicitud. El servicio de transacciones deberá verificar la identidad de servicio y el alcance de cuenta acordado. El adaptador se declarará `origin: 'real'` cuando la integración esté aprobada. Por ahora el agente bloquea ese origen antes de consultar la fuente.
+
+| Campo o condición | Requisito del contrato por acordar |
+| --- | --- |
+| Identidad y cuenta | Identidad autenticada y una cuenta autorizada vinculadas al contexto interno. |
+| Identificador | ID de movimiento estable y único dentro de la cuenta para deduplicar resultados paginados. |
+| Fecha | Fecha de contabilización o instante con zona horaria. El adaptador lo normalizará a la fecha civil de `America/Santiago`. |
+| Tipo y monto | `income` o `expense` y monto positivo en pesos CLP enteros seguros. |
+| Categoría | Identificador de categoría para cada gasto. Para el LLM se emplearán categorías aprobadas. |
+| Estado | Solo movimientos contabilizados contribuyen a los totales. El adaptador filtra otros estados antes de entregar la lista al dominio. |
+| Paginación | Si hace falta, cursor opaco y orden estable. El adaptador reúne las páginas de una vista coherente y deduplica por ID. Una página fallida invalida toda la consulta. |
+| Errores | Una cuenta autorizada sin movimientos devuelve una colección vacía. Acceso denegado, indisponibilidad y respuesta inválida se propagan como errores, con plazo acotado y sin exponer detalles internos. |
+
+El transporte de transacciones, sus endpoints y el método de delegación quedan por confirmar con el equipo responsable.

@@ -1,5 +1,6 @@
 import { isIP } from 'node:net'
 import { DEFAULT_MOCK_ACCOUNT_ID, isMockAccount } from '../adapters/mock-financial-data-source.js'
+import { readInternalAuthSettings, type InternalAuthSettings } from './internal-auth-settings.js'
 import { readLlmSettings, SettingsError, type LlmSettings } from './llm-settings.js'
 
 export { SettingsError } from './llm-settings.js'
@@ -11,9 +12,10 @@ export type AgentSettings = {
   port: number
   allowedMcpHosts: readonly string[]
   llm: LlmSettings
+  auth: InternalAuthSettings
 } & (
   | { financialDataMode: 'disabled' }
-  | { financialDataMode: 'mock'; mockAccountId: string }
+  | { financialDataMode: 'mock'; mockAccountId?: string }
 )
 
 const localHosts = ['localhost', '127.0.0.1', '[::1]']
@@ -41,17 +43,22 @@ export function readAgentSettings(env: NodeJS.ProcessEnv): AgentSettings {
     throw new SettingsError('FINANCIAL_DATA_MODE debe ser disabled o mock')
   }
   const llm = readLlmSettings(env)
-  if (financialDataMode === 'disabled') return { host, port, allowedMcpHosts, financialDataMode, llm }
+  const auth = readInternalAuthSettings(env)
+  if (financialDataMode === 'disabled') return { host, port, allowedMcpHosts, financialDataMode, llm, auth }
   if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {
     throw new SettingsError('FINANCIAL_DATA_MODE=mock requiere NODE_ENV=development o NODE_ENV=test')
   }
+  if (llm.provider === 'openai' && auth.mode === 'off' && !localHosts.includes(host) && host !== '::1') {
+    throw new SettingsError('El LLM externo con datos simulados requiere loopback o INTERNAL_AUTH_MODE=jwt')
+  }
+  if (auth.mode === 'jwt') return { host, port, allowedMcpHosts, financialDataMode, llm, auth }
 
   const mockAccountId = env.FINANCIAL_MOCK_ACCOUNT_ID ?? DEFAULT_MOCK_ACCOUNT_ID
   if (!isMockAccount(mockAccountId)) {
     throw new SettingsError('FINANCIAL_MOCK_ACCOUNT_ID debe identificar una cuenta ficticia conocida')
   }
 
-  return { host, port, allowedMcpHosts, financialDataMode, mockAccountId, llm }
+  return { host, port, allowedMcpHosts, financialDataMode, mockAccountId, llm, auth }
 }
 
 function isBracketedIPv6(value: string): boolean {

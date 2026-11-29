@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
+import type { AgentService } from '../agent/agent-service.js'
 import { QueryFailure, type QueryFailureCode } from '../agent/query-failure.js'
 import type { AgentQueryService } from '../agent/query-service.js'
 import { sendJson } from './json-response.js'
-import { isAllowedServerRequest } from './request-access.js'
 
 const input = z.strictObject({ question: z.string().trim().min(1).max(1000) })
 const maxBodyBytes = 8 * 1024
@@ -20,14 +20,9 @@ const failures = {
   mcp_unavailable: [502, 'No se pudo obtener el resultado financiero.'],
 } satisfies Record<QueryFailureCode, [number, string]>
 
-export function createQueryController(service: AgentQueryService, allowedHosts: readonly string[]) {
+export function createQueryController(service: AgentQueryService) {
   let inFlight = 0
-  return async (request: IncomingMessage, response: ServerResponse) => {
-    if (!isAllowedServerRequest(request, allowedHosts) || request.headers['x-account-id'] !== undefined ||
-      request.headers['x-user-id'] !== undefined) {
-      sendFailure(response, 'forbidden')
-      return
-    }
+  return async (request: IncomingMessage, response: ServerResponse, agent: AgentService | undefined) => {
     if (request.method !== 'POST') {
       response.setHeader('Allow', 'POST')
       sendError(response, 405, 'method_not_allowed', 'Método no permitido.')
@@ -67,7 +62,7 @@ export function createQueryController(service: AgentQueryService, allowedHosts: 
     response.once('close', onClose)
     inFlight += 1
     try {
-      const result = await service.query(parsed.data.question, disconnect.signal)
+      const result = await service.query(parsed.data.question, disconnect.signal, agent)
       if (!response.destroyed) sendJson(response, 200, result)
     } catch (error) {
       if (response.destroyed) return

@@ -9,6 +9,7 @@ test('usa loopback y deja los datos financieros deshabilitados por defecto', () 
     allowedMcpHosts: ['localhost', '127.0.0.1', '[::1]'],
     financialDataMode: 'disabled',
     llm: { provider: 'disabled', timeoutMs: 8000 },
+    auth: { mode: 'off' },
   })
 })
 

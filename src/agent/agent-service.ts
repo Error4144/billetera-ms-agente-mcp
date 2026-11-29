@@ -2,8 +2,8 @@ import { SERVICE_INFO } from '../config/settings.js'
 import type { FinancialDataSource, FinancialMovement, FinancialPeriod } from './financial-data-source.js'
 
 interface FinancialContext {
-  accountId: string
-  dataSource: FinancialDataSource
+  readonly accountId: string
+  readonly dataSource: FinancialDataSource
 }
 
 export class FinancialQueriesDisabledError extends Error {}
