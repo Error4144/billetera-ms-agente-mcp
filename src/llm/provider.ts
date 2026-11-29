@@ -6,6 +6,7 @@ export interface LlmToolCall {
   id: string
   name: string
   arguments: string
+  thoughtSignature?: string
 }
 
 export interface LlmRequest {

@@ -10,8 +10,8 @@ El agente de Billetera Virtual responde consultas de saldo y resumen en CLP. Exp
 
 | Estado | Capacidades |
 | --- | --- |
-| Implementado y verificado | REST y MCP, diagnóstico, saldo y resumen con datos ficticios, flujo de consulta con LLM simulado, validación JWT con claves efímeras y aislamiento de cuentas. |
-| Implementado, pendiente de integración externa | Adaptador compatible con OpenAI, probado con respuestas HTTP controladas. Verificador JWT del agente, pendiente de integración con el BFF que emitirá la credencial. |
+| Implementado y verificado | REST y MCP, diagnóstico, saldo y resumen con datos ficticios, consultas con Gemini 3.1 Flash-Lite y con el proveedor simulado, validación JWT con claves efímeras y aislamiento de cuentas. |
+| Implementado, pendiente de integración externa | Flujo completo con OpenAI, cuya compatibilidad se cubre con respuestas HTTP controladas. Verificador JWT del agente, pendiente de integración con el BFF que emitirá la credencial. |
 | Contratos propuestos | Perfil JWT interno para el BFF y contrato de lectura de movimientos para MS Transacciones. |
 | Fuera del MVP | Escritura de transacciones, almacenamiento propio, memoria conversacional, OAuth completo y despliegue continuo o Kubernetes independiente. |
 
@@ -77,6 +77,25 @@ El cliente oficial MCP usa el transporte oficial en memoria para inicializar, de
 | `LLM_BASE_URL` | URL base HTTPS, por defecto `https://api.openai.com/v1`. El servidor agrega `/chat/completions`. |
 | `LLM_MODEL` | Modelo compatible con llamadas a funciones de Chat Completions, requerido para `openai`. |
 | `LLM_TIMEOUT_MS` | Plazo total de MCP y del proveedor, de 100 a 30000 milisegundos. Predeterminado `8000`. |
+
+### Demostración recomendada con Google Gemini
+
+Gemini 3.1 Flash-Lite es la opción recomendada para demostrar el MVP con un proveedor real y datos ficticios. Para usarlo desde el adaptador Chat Completions, configura estas variables en `.env` y guarda allí la clave de Gemini en `LLM_API_KEY`. `npm start` carga ese archivo explícitamente. Git y el contexto de construcción Docker excluyen `.env`.
+
+```dotenv
+NODE_ENV=development
+FINANCIAL_DATA_MODE=mock
+LLM_PROVIDER=openai
+LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
+LLM_MODEL=gemini-3.1-flash-lite
+LLM_TIMEOUT_MS=30000
+```
+
+La URL se normaliza antes de agregar `/chat/completions`. Para Gemini, el adaptador omite `store`, reenvía la *thought signature* opaca con la llamada de herramienta y asocia el resultado al mismo ID. La firma permanece en el intercambio con Gemini. La respuesta REST conserva `llmSource: "real"` para Gemini y `source: "simulated"` para las cifras ficticias. `LLM_PROVIDER=mock` usa un proveedor local determinista y devuelve `llmSource: "simulated"`. [Compatibilidad con OpenAI en Gemini](https://ai.google.dev/gemini-api/docs/openai)
+
+Para una demostración gratuita, comprueba que el proyecto de la clave figure como **Free tier** en Google AI Studio y tenga cuota disponible para este modelo. Cada consulta con herramienta puede usar dos solicitudes. Si el proyecto agota la cuota y Google responde `429`, detén las pruebas externas y revisa los límites del proyecto en AI Studio. [Nivel gratuito de Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite)
+
+### Docker
 
 Ambos modos simulados exigen `NODE_ENV=development` o `NODE_ENV=test`. Para probar en Docker, publica el puerto en loopback y activa ambos modos de forma explícita.
 

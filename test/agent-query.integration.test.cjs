@@ -226,7 +226,8 @@ test('Chat Completions envía solo contexto proyectado y agregados, y el servido
     async (url, request) => {
       wire.push({ url, request, payload: JSON.parse(request.body) })
       return Response.json({ choices: [{ message: wire.length === 1 ? {
-        content: null, tool_calls: [{ id: balanceCall.id, type: 'function', function: { name: balanceCall.name, arguments: '{}' } }],
+        content: null, tool_calls: [{ id: balanceCall.id, type: 'function', function: { name: balanceCall.name, arguments: '{}' },
+          extra_content: { google: { thought_signature: 'ignored-metadata' } } }],
       } : { content: 'Tienes 99999999 CLP, según yo.' } }] })
     })
   const url = await start(t, mockSettings, provider)
@@ -255,9 +256,50 @@ test('Chat Completions envía solo contexto proyectado y agregados, y el servido
   assert.equal(wire[1].payload.tool_choice, 'none')
   const [assistant, tool] = wire[1].payload.messages.slice(2)
   assert.equal(tool.tool_call_id, assistant.tool_calls[0].id)
+  assert.equal(Object.hasOwn(assistant.tool_calls[0], 'extra_content'), false)
   assert.deepEqual(JSON.parse(tool.content), {
     currency: 'CLP', source: 'simulated', totalIncomeClp: 20000, totalExpensesClp: 10000, availableBalanceClp: 10000,
   })
+})
+
+test('Gemini omite store y recibe su firma opaca vinculada al resultado MCP', async (t) => {
+  const signature = 'fake-test-signature+/='
+  const geminiToolCall = {
+    id: 'function-call-test', type: 'function', function: { name: 'get_balance', arguments: '{}' },
+    extra_content: { google: { thought_signature: signature, unused: 'discarded' } },
+  }
+  const wire = []
+  const provider = new OpenAiLlmProvider({
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiKey: 'test-only-gemini-key', model: 'gemini-3.1-flash-lite',
+  }, async (target, request) => {
+    wire.push({ target, request, payload: JSON.parse(request.body) })
+    return Response.json({ choices: [{ message: wire.length === 1
+      ? { content: null, tool_calls: [geminiToolCall] }
+      : { content: 'Aquí tienes los datos de tu billetera.' },
+    }] })
+  })
+  const url = await start(t, mockSettings, provider)
+  const response = await post(url, { question: balanceQuestion })
+  assert.equal(response.status, 200)
+  const result = await response.json()
+  assert.equal(result.source, 'simulated')
+  assert.equal(result.llmSource, 'real')
+  assert.deepEqual(result.toolsUsed, ['get_balance'])
+  assert.doesNotMatch(JSON.stringify(result), /fake-test-signature|test-only-gemini-key/)
+
+  assert.equal(wire.length, 2)
+  for (const { target, request, payload } of wire) {
+    assert.equal(target, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions')
+    assert.equal(request.headers.Authorization, 'Bearer test-only-gemini-key')
+    assert.equal(Object.hasOwn(payload, 'store'), false)
+  }
+  const [assistant, tool] = wire[1].payload.messages.slice(2)
+  assert.deepEqual(assistant.tool_calls, [{ ...geminiToolCall,
+    extra_content: { google: { thought_signature: signature } },
+  }])
+  assert.equal(tool.tool_call_id, geminiToolCall.id)
+  assert.equal(JSON.parse(tool.content).availableBalanceClp, 10000)
 })
 
 test('maneja JSON, esquemas y estados HTTP inválidos de Chat Completions', async (t) => {

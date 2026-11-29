@@ -9,6 +9,8 @@ interface OpenAiSettings {
 }
 
 const maxResponseBytes = 64 * 1024
+const geminiOrigin = 'https://generativelanguage.googleapis.com'
+const geminiToolMetadata = z.object({ google: z.object({ thought_signature: z.string().min(1) }) })
 
 const completionSchema = z.object({
   choices: z.array(z.object({
@@ -18,6 +20,7 @@ const completionSchema = z.object({
         id: z.string(),
         type: z.literal('function'),
         function: z.object({ name: z.string(), arguments: z.string() }),
+        extra_content: z.unknown().optional(),
       })).optional(),
     }),
   })).min(1),
@@ -25,8 +28,11 @@ const completionSchema = z.object({
 
 export class OpenAiLlmProvider implements LlmProvider {
   readonly source = 'real'
+  private readonly usesGemini: boolean
 
-  constructor(private readonly settings: OpenAiSettings, private readonly fetchCompletion = fetch) {}
+  constructor(private readonly settings: OpenAiSettings, private readonly fetchCompletion = fetch) {
+    this.usesGemini = URL.parse(settings.baseUrl)?.origin === geminiOrigin
+  }
 
   async complete({ question, tools, result }: LlmRequest, signal: AbortSignal): Promise<LlmReply> {
     const messages: object[] = [
@@ -34,9 +40,18 @@ export class OpenAiLlmProvider implements LlmProvider {
       { role: 'user', content: JSON.stringify(question) },
     ]
     if (result) {
-      const { id, name, arguments: args } = result.call
+      const { id, name, arguments: args, thoughtSignature } = result.call
+      const toolCall = {
+        id,
+        type: 'function',
+        function: { name, arguments: args },
+        // Gemini vincula la firma opaca a la llamada que produjo el resultado.
+        extra_content: this.usesGemini && thoughtSignature
+          ? { google: { thought_signature: thoughtSignature } }
+          : undefined,
+      }
       messages.push(
-        { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: args } }] },
+        { role: 'assistant', content: null, tool_calls: [toolCall] },
         { role: 'tool', tool_call_id: id, content: JSON.stringify(result.content) },
       )
     }
@@ -55,7 +70,7 @@ export class OpenAiLlmProvider implements LlmProvider {
         tool_choice: result ? 'none' : 'auto',
         parallel_tool_calls: false,
         max_completion_tokens: 512,
-        store: false,
+        store: this.usesGemini ? undefined : false,
       }),
     })
     if (!response.ok) {
@@ -70,7 +85,13 @@ export class OpenAiLlmProvider implements LlmProvider {
     const message = parsed.data.choices[0].message
     return {
       content: message.content ?? null,
-      calls: message.tool_calls?.map(({ id, function: call }) => ({ id, ...call })) ?? [],
+      calls: message.tool_calls?.map(({ id, function: call, extra_content }) => {
+        if (!this.usesGemini) return { id, ...call }
+        const metadata = geminiToolMetadata.safeParse(extra_content)
+        return metadata.success
+          ? { id, ...call, thoughtSignature: metadata.data.google.thought_signature }
+          : { id, ...call }
+      }) ?? [],
     }
   }
 }
