@@ -7,8 +7,10 @@ import { handleHealth } from './health-controller.js'
 import { sendJson } from './json-response.js'
 
 export function createHttpServer(settings: AgentSettings) {
-  const dataSource = settings.financialDataMode === 'mock' ? new MockFinancialDataSource() : undefined
-  const agent = new AgentService(dataSource)
+  const financialContext = settings.financialDataMode === 'mock'
+    ? { accountId: settings.mockAccountId, dataSource: new MockFinancialDataSource() }
+    : undefined
+  const agent = new AgentService(financialContext)
 
   const route = async (request: IncomingMessage, response: ServerResponse) => {
     switch (request.url?.split('?', 1)[0]) {

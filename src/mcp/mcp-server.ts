@@ -5,6 +5,7 @@ import type { AgentService } from '../agent/agent-service.js'
 import { SERVICE_INFO } from '../config/settings.js'
 import { sendJson } from '../http/json-response.js'
 import { registerDiagnosticTool } from './tools/diagnostic.js'
+import { registerFinancialTools } from './tools/financial.js'
 
 export async function handleMcpRequest(
   request: IncomingMessage,
@@ -27,6 +28,7 @@ export async function handleMcpRequest(
 
   const server = new McpServer(SERVICE_INFO)
   registerDiagnosticTool(server, agent)
+  registerFinancialTools(server, agent)
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

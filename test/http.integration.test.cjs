@@ -49,7 +49,7 @@ test('un cliente MCP oficial inicializa, descubre y ejecuta diagnostico', async 
   assert.equal(client.getServerVersion()?.name, expected.service)
   assert.equal(transport.sessionId, undefined)
   const { tools } = await client.listTools()
-  assert.deepEqual(tools.map(({ name }) => name), ['diagnostico'])
+  assert.deepEqual(tools.map(({ name }) => name).sort(), ['diagnostico', 'get_balance', 'get_financial_summary'])
   assert.equal(tools[0].inputSchema.additionalProperties, false)
 
   const result = await client.callTool({ name: 'diagnostico' })
@@ -60,6 +60,16 @@ test('un cliente MCP oficial inicializa, descubre y ejecuta diagnostico', async 
   const invalid = await client.callTool({ name: 'diagnostico', arguments: { inesperado: true } })
   assert.equal(invalid.isError, true)
   assert.match(invalid.content[0].text, /Input validation error/)
+
+  const balance = await client.callTool({ name: 'get_balance' })
+  const summary = await client.callTool({
+    name: 'get_financial_summary', arguments: { startDate: '2026-11-01', endDate: '2026-11-30' },
+  })
+  for (const result of [balance, summary]) {
+    assert.equal(result.isError, true)
+    assert.equal(result.structuredContent, undefined)
+    assert.deepEqual(result.content, [{ type: 'text', text: 'Las consultas financieras están deshabilitadas.' }])
+  }
 })
 
 test('MCP rechaza un Origin de navegador y un Host fuera de la lista', async () => {

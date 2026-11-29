@@ -9,7 +9,7 @@
     "start": "node --env-file-if-exists=.env dist/main.js",
     "check:config": "node --env-file-if-exists=.env dist/main.js --check-config",
     "test": "npm run build && node --test \"test/*.test.cjs\"",
-    "test:coverage": "npm run build && node --test --experimental-test-coverage --test-coverage-include=dist/**/*.js \"test/*.test.cjs\""
+    "test:coverage": "npm run build && node --test --experimental-test-coverage --test-coverage-lines=60 --test-coverage-include=dist/**/*.js \"test/*.test.cjs\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

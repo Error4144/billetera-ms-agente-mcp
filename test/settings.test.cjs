@@ -44,3 +44,11 @@ test('solo permite activar el adaptador simulado en desarrollo o pruebas', () =>
   }
   assert.equal(readAgentSettings({ NODE_ENV: 'production' }).financialDataMode, 'disabled')
 })
+
+test('usa solo una cuenta ficticia seleccionada por configuración del servidor', () => {
+  const env = { NODE_ENV: 'test', FINANCIAL_DATA_MODE: 'mock' }
+  assert.equal(readAgentSettings(env).mockAccountId, 'demo-account')
+  assert.equal(readAgentSettings({ ...env, FINANCIAL_MOCK_ACCOUNT_ID: 'demo-negative' }).mockAccountId, 'demo-negative')
+  assert.throws(() => readAgentSettings({ ...env, FINANCIAL_MOCK_ACCOUNT_ID: 'desconocida' }), /cuenta ficticia conocida/)
+  assert.throws(() => readAgentSettings({ ...env, FINANCIAL_MOCK_ACCOUNT_ID: '' }), /cuenta ficticia conocida/)
+})

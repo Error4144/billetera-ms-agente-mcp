@@ -1,8 +1,14 @@
-export interface FinancialBalance {
-  currency: string
-  amountInMinorUnits: number
+export interface FinancialPeriod {
+  startDate: string
+  endDate: string
 }
 
+export type FinancialMovement = { date: string; amountClp: number } & (
+  | { type: 'income' }
+  | { type: 'expense'; category: string }
+)
+
 export interface FinancialDataSource {
-  getBalance(accountId: string): Promise<FinancialBalance | null>
+  readonly origin: 'simulated' | 'real'
+  listMovements(accountId: string): Promise<readonly FinancialMovement[]>
 }
