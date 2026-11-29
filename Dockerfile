@@ -9,6 +9,8 @@ RUN npm run build && npm prune --omit=dev
 FROM node:22.23.5-alpine
 WORKDIR /app
 ENV NODE_ENV=production
+ENV HTTP_HOST=0.0.0.0
+EXPOSE 3000
 COPY --from=build /app/node_modules/ ./node_modules/
 COPY --from=build /app/dist/ ./dist/
 USER node

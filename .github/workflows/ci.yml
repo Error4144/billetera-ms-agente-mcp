@@ -24,8 +24,14 @@ jobs:
           cache-dependency-path: package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run build
+      - run: npm run test:coverage
       - name: Validar configuración de ejemplo
-        run: node --env-file=.env.example dist/main.js
+        run: node --env-file=.env.example dist/main.js --check-config
       - name: Construir imagen de verificación
         run: docker build --tag billetera-ms-agente-mcp:ci .
+      - name: Probar REST y MCP desde el contenedor
+        run: |
+          docker run --detach --name billetera-ms-agente-mcp-ci --publish 127.0.0.1:3000:3000 billetera-ms-agente-mcp:ci
+          trap 'docker rm --force billetera-ms-agente-mcp-ci' EXIT
+          curl --fail --silent --show-error --retry 10 --retry-connrefused http://127.0.0.1:3000/health
+          MCP_TEST_URL=http://127.0.0.1:3000 node --test test/http.integration.test.cjs
