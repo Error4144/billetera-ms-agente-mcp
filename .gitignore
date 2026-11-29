@@ -9,3 +9,5 @@ dist/
 *.pfx
 .env.example
 .env.example
+.env.example
+*.example
