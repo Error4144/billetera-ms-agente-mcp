@@ -48,6 +48,7 @@ test('the Gemini wire payload contains only fixed projection and validated synth
     assert.deepEqual([reply.provider, reply.llmSource, reply.source, reply.toolsUsed], ['gemini', 'real', 'simulated', [example.tool]])
     assert.equal(messages.length, 2)
     for (const request of messages) {
+      assert.equal(request.reasoning_effort, 'minimal')
       assert.deepEqual(request.tools.map(item => item.function.name), [example.tool])
       assert.deepEqual(JSON.parse(request.messages[1].content), example.input)
       assert.doesNotMatch(JSON.stringify(request), /demo-account|bff-synthetic|usuarioId|account_id|@example/)

@@ -67,6 +67,7 @@ export class OpenAiLlmProvider implements LlmProvider {
       signal,
       body: JSON.stringify({
         model: this.settings.model,
+        reasoning_effort: this.usesGemini && this.settings.model === 'gemini-3.1-flash-lite' ? 'minimal' : undefined,
         messages,
         tools: tools.map(({ name, description, inputSchema }) => ({
           type: 'function', function: { name, description, parameters: inputSchema },
