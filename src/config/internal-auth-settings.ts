@@ -1,4 +1,5 @@
 import { createPublicKey, type KeyObject } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { SettingsError } from './llm-settings.js'
 
 export type InternalAuthSettings = { mode: 'off' } | {
@@ -19,8 +20,9 @@ export function readInternalAuthSettings(env: NodeJS.ProcessEnv): InternalAuthSe
     throw new SettingsError('INTERNAL_AUTH_MODE=jwt requiere INTERNAL_JWT_ISSUER e INTERNAL_JWT_AUDIENCE')
   }
 
-  const pem = env.INTERNAL_JWT_PUBLIC_KEY?.replaceAll('\\n', '\n').trim()
   try {
+    const pem = (env.INTERNAL_JWT_PUBLIC_KEY_FILE ? readFileSync(env.INTERNAL_JWT_PUBLIC_KEY_FILE, 'utf8')
+      : env.INTERNAL_JWT_PUBLIC_KEY?.replaceAll('\\n', '\n'))?.trim()
     if (!pem || !/^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z\d+/=\r\n]+-----END PUBLIC KEY-----$/.test(pem)) {
       throw new Error()
     }

@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { ANSWER_OPENINGS } from '../llm/instructions.js'
-import { InvalidLlmResponseError, type LlmProvider, type LlmReply, type LlmRequest, type LlmToolCall } from '../llm/provider.js'
+import { InvalidLlmResponseError, LlmQuotaError, LlmRefusalError, type LlmProvider, type LlmReply, type LlmRequest, type LlmToolCall } from '../llm/provider.js'
 import { createMcpServer } from '../mcp/mcp-server.js'
 import { financialToolSchemas, isFinancialTool } from '../mcp/tools/financial.js'
 import type { AgentService } from './agent-service.js'
@@ -17,10 +17,10 @@ export class AgentQueryService {
     private readonly timeoutMs: number,
   ) {}
 
-  async query(question: string, clientSignal: AbortSignal, agent: AgentService | undefined) {
+  async query(question: string, clientSignal: AbortSignal, agent: AgentService | undefined, requiredTool?: keyof typeof financialToolSchemas) {
     const projected = projectQuestion(question)
     const provider = this.provider
-    if (!provider) throw new QueryFailure('llm_unavailable')
+    if (!provider || (requiredTool && provider.name !== 'gemini')) throw new QueryFailure('llm_unavailable')
     if (!agent) throw new QueryFailure('forbidden')
 
     const signal = AbortSignal.any([clientSignal, AbortSignal.timeout(this.timeoutMs)])
@@ -28,18 +28,20 @@ export class AgentQueryService {
     const client = new Client({ name: 'billetera-agent-rest', version: '0.1.0' })
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     const options = { signal, timeout: this.timeoutMs }
-    const metadata = { currency: 'CLP' as const, llmSource: provider.source }
+    const metadata = { currency: 'CLP' as const, llmSource: provider.source, ...(requiredTool && { provider: provider.name }) }
 
     try {
       await server.connect(serverTransport)
       await client.connect(clientTransport, options)
       const { tools } = await client.listTools(undefined, options)
-      const offered = tools.filter(({ name }) => isFinancialTool(name))
-      const request = { question: projected, tools: offered }
+      const offered = tools.filter(({ name }) => isFinancialTool(name) && (!requiredTool || name === requiredTool))
+      if (requiredTool && !offered.length) throw new QueryFailure('mcp_unavailable')
+      const request = { question: projected, tools: offered, requiredTool }
 
       const plan = await complete(provider, request, signal)
       if (plan.calls.length > 1) throw new QueryFailure('iteration_limit')
       if (!projected.terms.length || !plan.calls.length) {
+        if (requiredTool) throw new QueryFailure('invalid_llm_response')
         return { ...metadata, answer: noInformation, source: null, toolsUsed: [] }
       }
 
@@ -56,8 +58,9 @@ export class AgentQueryService {
       }, signal)
       if (final.calls.length) throw new QueryFailure('iteration_limit')
 
-      const opening = ANSWER_OPENINGS.find((phrase) => phrase === final.content?.trim()) ?? ANSWER_OPENINGS[0]
-      return { ...metadata, source: result.content.source, toolsUsed: [call.name], answer: `${opening} ${result.answer} Datos simulados.` }
+      const opening = ANSWER_OPENINGS.find((phrase) => phrase === final.content?.trim())
+      if (requiredTool && !opening) throw new QueryFailure('invalid_llm_response')
+      return { ...metadata, source: result.content.source, toolsUsed: [call.name], answer: `${opening ?? ANSWER_OPENINGS[0]} ${result.answer} Datos simulados.` }
     } catch (error) {
       if (signal.aborted) throw new QueryFailure('query_timeout')
       if (error instanceof QueryFailure) throw error
@@ -76,6 +79,8 @@ async function complete(provider: LlmProvider, request: LlmRequest, signal: Abor
     signal.throwIfAborted()
     return reply
   } catch (error) {
+    if (error instanceof LlmQuotaError) throw new QueryFailure('llm_quota')
+    if (error instanceof LlmRefusalError) throw new QueryFailure('llm_refused')
     throw new QueryFailure(error instanceof InvalidLlmResponseError ? 'invalid_llm_response' : 'llm_unavailable')
   }
 }

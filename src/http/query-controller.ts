@@ -6,6 +6,11 @@ import type { AgentQueryService } from '../agent/query-service.js'
 import { sendJson } from './json-response.js'
 
 const input = z.strictObject({ question: z.string().trim().min(1).max(1000) })
+const presets = {
+  BALANCE: { question: 'Consulta el saldo disponible.', tool: 'get_balance' },
+  SUMMARY: { question: 'Resume ingresos y gastos del 2026-11-01 al 2026-11-30.', tool: 'get_financial_summary' },
+} as const
+const presetInput = z.strictObject({ preset: z.enum(['BALANCE', 'SUMMARY']) })
 const maxBodyBytes = 8 * 1024
 const maxConcurrentQueries = 4
 
@@ -13,6 +18,8 @@ const failures = {
   invalid_question: [400, 'Envía una pregunta de hasta 1000 caracteres y, si indicas un período, usa dos fechas válidas en orden.'],
   forbidden: [403, 'No se autoriza el acceso a esos datos financieros.'],
   llm_unavailable: [503, 'El proveedor de IA no está disponible o configurado.'],
+  llm_quota: [429, 'Se alcanzó la cuota del proveedor de IA.'],
+  llm_refused: [422, 'El proveedor de IA rechazó la consulta.'],
   query_timeout: [504, 'La consulta excedió el tiempo límite.'],
   invalid_llm_response: [502, 'El proveedor de IA devolvió una respuesta inválida.'],
   invalid_tool_call: [502, 'El proveedor solicitó una herramienta o argumentos no permitidos.'],
@@ -20,7 +27,16 @@ const failures = {
   mcp_unavailable: [502, 'No se pudo obtener el resultado financiero.'],
 } satisfies Record<QueryFailureCode, [number, string]>
 
-export function createQueryController(service: AgentQueryService) {
+function readQuestion(payload: unknown, presetsOnly: boolean) {
+  if (presetsOnly) {
+    const parsed = presetInput.safeParse(payload)
+    return parsed.success ? presets[parsed.data.preset] : undefined
+  }
+  const parsed = input.safeParse(payload)
+  return parsed.success ? { question: parsed.data.question, tool: undefined } : undefined
+}
+
+export function createQueryController(service: AgentQueryService, presetsOnly = false) {
   let inFlight = 0
   return async (request: IncomingMessage, response: ServerResponse, agent: AgentService | undefined) => {
     if (request.method !== 'POST') {
@@ -46,9 +62,10 @@ export function createQueryController(service: AgentQueryService) {
       sendError(response, 400, 'invalid_json', 'El cuerpo debe ser JSON válido en UTF-8.')
       return
     }
-    const parsed = input.safeParse(payload)
-    if (!parsed.success) {
-      sendFailure(response, 'invalid_question')
+    const query = readQuestion(payload, presetsOnly)
+    if (!query) {
+      if (presetsOnly) sendError(response, 400, 'invalid_question', 'Selecciona una consulta predefinida.')
+      else sendFailure(response, 'invalid_question')
       return
     }
     if (inFlight >= maxConcurrentQueries) {
@@ -62,7 +79,7 @@ export function createQueryController(service: AgentQueryService) {
     response.once('close', onClose)
     inFlight += 1
     try {
-      const result = await service.query(parsed.data.question, disconnect.signal, agent)
+      const result = await service.query(query.question, disconnect.signal, agent, query.tool)
       if (!response.destroyed) sendJson(response, 200, result)
     } catch (error) {
       if (response.destroyed) return

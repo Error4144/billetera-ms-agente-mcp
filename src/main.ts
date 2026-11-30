@@ -12,7 +12,7 @@ try {
       process.exitCode = 1
     })
     server.listen(settings.port, settings.host, () => {
-      console.info('[ms-agente-mcp] HTTP disponible en el puerto %d', settings.port)
+      console.info('[ms-agente-mcp] %s disponible en el puerto %d', settings.tls ? 'HTTPS interno' : 'HTTP', settings.port)
     })
 
     const shutdown = () => server.close()
