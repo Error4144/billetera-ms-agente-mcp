@@ -22,6 +22,7 @@ test('the Gemini wire payload contains only fixed projection and validated synth
       question: 'Consulta el saldo disponible.', tool: 'get_balance', args: {},
       input: { terms: ['saldo', 'disponible'], dates: [] },
       output: { currency: 'CLP', source: 'simulated', availableBalanceClp: 10000, totalIncomeClp: 20000, totalExpensesClp: 10000 },
+      opening: 'Este es el resultado de tu consulta.',
     },
     {
       question: 'Resume ingresos y gastos del 2026-11-01 al 2026-11-30.', tool: 'get_financial_summary',
@@ -30,6 +31,8 @@ test('the Gemini wire payload contains only fixed projection and validated synth
       output: { currency: 'CLP', source: 'simulated', startDate: '2026-11-01', endDate: '2026-11-30',
         totalIncomeClp: 20000, totalExpensesClp: 8000, periodBalanceClp: 12000, movementCount: 4,
         expensesByCategory: [{ category: 'alimentacion', amountClp: 6500 }, { category: 'transporte', amountClp: 1500 }] },
+      opening: 'Aquí tienes los datos de tu billetera.',
+      extraText: '\n\nEste resumen contiene una cifra inventada de 99.999 CLP.',
     },
   ]
   for (const example of cases) {
@@ -41,7 +44,7 @@ test('the Gemini wire payload contains only fixed projection and validated synth
       messages.push(request)
       const message = messages.length === 1 ? { content: null, tool_calls: [{
         id: 'tool-run', type: 'function', function: { name: example.tool, arguments: JSON.stringify(example.args) },
-      }] } : { content: 'Este es el resultado de tu consulta.' }
+      }] } : { content: example.opening + (example.extraText ?? '') }
       return Response.json({ choices: [{ message }] })
     }), 2000)
     const reply = await service.query(example.question, new AbortController().signal, fixture, example.tool)
@@ -55,6 +58,8 @@ test('the Gemini wire payload contains only fixed projection and validated synth
     }
     assert.deepEqual(messages[0].tool_choice, { type: 'function', function: { name: example.tool } })
     assert.deepEqual(JSON.parse(messages[1].messages.find(item => item.role === 'tool').content), example.output)
+    assert.ok(reply.answer.startsWith(`${example.opening} `))
+    assert.doesNotMatch(reply.answer, /99\.999/)
     assert.match(reply.answer, /Datos simulados\.$/)
   }
 })

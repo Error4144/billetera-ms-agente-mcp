@@ -58,7 +58,11 @@ export class AgentQueryService {
       }, signal)
       if (final.calls.length) throw new QueryFailure('iteration_limit')
 
-      const opening = ANSWER_OPENINGS.find((phrase) => phrase === final.content?.trim())
+      const text = final.content?.trim()
+      // Conserva solo la apertura permitida aunque Gemini agregue una explicación.
+      const opening = ANSWER_OPENINGS.find((phrase) => text === phrase || (
+        requiredTool && text?.startsWith(phrase) && /^\s/.test(text.slice(phrase.length))
+      ))
       if (requiredTool && !opening) throw new QueryFailure('invalid_llm_response')
       return { ...metadata, source: result.content.source, toolsUsed: [call.name], answer: `${opening ?? ANSWER_OPENINGS[0]} ${result.answer} Datos simulados.` }
     } catch (error) {
