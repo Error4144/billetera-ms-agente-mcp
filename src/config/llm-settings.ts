@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs'
+
+export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai'
+
 export type LlmSettings = { timeoutMs: number } & (
   | { provider: 'disabled' | 'mock' }
   | { provider: 'openai'; apiKey: string; baseUrl: string; model: string }
@@ -21,7 +25,12 @@ export function readLlmSettings(env: NodeJS.ProcessEnv): LlmSettings {
   }
   if (provider !== 'openai') throw new SettingsError('LLM_PROVIDER debe ser disabled, mock u openai')
 
-  const apiKey = env.LLM_API_KEY?.trim()
+  let apiKey = env.LLM_API_KEY?.trim()
+  if (env.LLM_API_KEY_FILE) {
+    if (apiKey) throw new SettingsError('Configura LLM_API_KEY o LLM_API_KEY_FILE')
+    try { apiKey = readFileSync(env.LLM_API_KEY_FILE, 'utf8').trim() }
+    catch { throw new SettingsError('No se pudo leer la credencial del proveedor') }
+  }
   const model = env.LLM_MODEL?.trim()
   if (!apiKey || !model) throw new SettingsError('LLM_PROVIDER=openai requiere LLM_API_KEY y LLM_MODEL')
 

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { LLM_INSTRUCTIONS } from './instructions.js'
-import { InvalidLlmResponseError, type LlmProvider, type LlmReply, type LlmRequest } from './provider.js'
+import { InvalidLlmResponseError, LlmQuotaError, LlmRefusalError, type LlmProvider, type LlmReply, type LlmRequest } from './provider.js'
 
 interface OpenAiSettings {
   baseUrl: string
@@ -14,8 +14,10 @@ const geminiToolMetadata = z.object({ google: z.object({ thought_signature: z.st
 
 const completionSchema = z.object({
   choices: z.array(z.object({
+    finish_reason: z.string().nullish(),
     message: z.object({
       content: z.string().nullish(),
+      refusal: z.string().nullish(),
       tool_calls: z.array(z.object({
         id: z.string(),
         type: z.literal('function'),
@@ -28,13 +30,15 @@ const completionSchema = z.object({
 
 export class OpenAiLlmProvider implements LlmProvider {
   readonly source = 'real'
+  readonly name: 'gemini' | 'openai'
   private readonly usesGemini: boolean
 
   constructor(private readonly settings: OpenAiSettings, private readonly fetchCompletion = fetch) {
     this.usesGemini = URL.parse(settings.baseUrl)?.origin === geminiOrigin
+    this.name = this.usesGemini ? 'gemini' : 'openai'
   }
 
-  async complete({ question, tools, result }: LlmRequest, signal: AbortSignal): Promise<LlmReply> {
+  async complete({ question, tools, result, requiredTool }: LlmRequest, signal: AbortSignal): Promise<LlmReply> {
     const messages: object[] = [
       { role: 'system', content: LLM_INSTRUCTIONS },
       { role: 'user', content: JSON.stringify(question) },
@@ -63,11 +67,12 @@ export class OpenAiLlmProvider implements LlmProvider {
       signal,
       body: JSON.stringify({
         model: this.settings.model,
+        reasoning_effort: this.usesGemini && this.settings.model === 'gemini-3.1-flash-lite' ? 'minimal' : undefined,
         messages,
         tools: tools.map(({ name, description, inputSchema }) => ({
           type: 'function', function: { name, description, parameters: inputSchema },
         })),
-        tool_choice: result ? 'none' : 'auto',
+        tool_choice: result ? 'none' : requiredTool ? { type: 'function', function: { name: requiredTool } } : 'auto',
         parallel_tool_calls: false,
         max_completion_tokens: 512,
         store: this.usesGemini ? undefined : false,
@@ -75,6 +80,7 @@ export class OpenAiLlmProvider implements LlmProvider {
     })
     if (!response.ok) {
       await response.body?.cancel()
+      if (response.status === 429) throw new LlmQuotaError()
       throw new Error('Proveedor LLM no disponible')
     }
 
@@ -82,7 +88,9 @@ export class OpenAiLlmProvider implements LlmProvider {
     const parsed = completionSchema.safeParse(payload)
     if (!parsed.success) throw new InvalidLlmResponseError()
 
-    const message = parsed.data.choices[0].message
+    const choice = parsed.data.choices[0]
+    const message = choice.message
+    if (message.refusal || choice.finish_reason === 'content_filter') throw new LlmRefusalError()
     return {
       content: message.content ?? null,
       calls: message.tool_calls?.map(({ id, function: call, extra_content }) => {

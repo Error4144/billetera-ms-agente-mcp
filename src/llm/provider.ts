@@ -12,6 +12,7 @@ export interface LlmToolCall {
 export interface LlmRequest {
   question: { terms: readonly string[]; dates: readonly string[] }
   tools: readonly LlmTool[]
+  requiredTool?: string
   result?: { call: LlmToolCall; content: Record<string, unknown> }
 }
 
@@ -22,7 +23,10 @@ export interface LlmReply {
 
 export interface LlmProvider {
   readonly source: 'simulated' | 'real'
+  readonly name?: 'gemini' | 'openai'
   complete(request: LlmRequest, signal: AbortSignal): Promise<LlmReply>
 }
 
 export class InvalidLlmResponseError extends Error {}
+export class LlmQuotaError extends Error {}
+export class LlmRefusalError extends Error {}

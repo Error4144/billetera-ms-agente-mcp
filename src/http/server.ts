@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { isMockAccount, MockFinancialDataSource } from '../adapters/mock-financial-data-source.js'
+import { createServer as createHttpsServer } from 'node:https'
+import { TLSSocket } from 'node:tls'
+import { DEFAULT_MOCK_ACCOUNT_ID, isMockAccount, MockFinancialDataSource } from '../adapters/mock-financial-data-source.js'
 import { AgentService } from '../agent/agent-service.js'
 import { AgentQueryService } from '../agent/query-service.js'
 import { verifyInternalIdentity } from '../auth/internal-jwt.js'
@@ -15,13 +17,19 @@ import { createQueryController } from './query-controller.js'
 import { isAllowedServerRequest, sendAccessFailure } from './request-access.js'
 
 export function createHttpServer(settings: AgentSettings, provider = createLlmProvider(settings.llm)) {
-  const mockData = settings.financialDataMode === 'mock' ? new MockFinancialDataSource() : undefined
+  const synthetic = settings.financialDataMode === 'synthetic'
+  const mockData = settings.financialDataMode !== 'disabled' ? new MockFinancialDataSource() : undefined
   const localMockAccount = settings.auth.mode === 'off' && settings.financialDataMode === 'mock'
     ? settings.mockAccountId
     : undefined
-  const handleQuery = createQueryController(new AgentQueryService(provider, settings.llm.timeoutMs))
+  const handleQuery = createQueryController(new AgentQueryService(provider, settings.llm.timeoutMs), synthetic)
 
   const route = async (request: IncomingMessage, response: ServerResponse) => {
+    if (settings.tls && (!(request.socket instanceof TLSSocket) || !request.socket.authorized ||
+      !request.socket.getPeerX509Certificate()?.subjectAltName?.split(', ').includes('URI:spiffe://billetera/bff-graphql'))) {
+      sendAccessFailure(response, 403, false)
+      return
+    }
     const path = request.url?.split('?', 1)[0]
     switch (path) {
       case '/health':
@@ -44,6 +52,10 @@ export function createHttpServer(settings: AgentSettings, provider = createLlmPr
             sendAccessFailure(response, 401, isMcp)
             break
           }
+          if (synthetic && (identity.subject !== 'bff-synthetic' || identity.accountId !== DEFAULT_MOCK_ACCOUNT_ID)) {
+            sendAccessFailure(response, 403, isMcp)
+            break
+          }
           accountId = identity.accountId
         }
 
@@ -64,7 +76,8 @@ export function createHttpServer(settings: AgentSettings, provider = createLlmPr
     }
   }
 
-  return createServer({ headersTimeout: 10_000, requestTimeout: 15_000, connectionsCheckingInterval: 5_000 }, (request, response) => {
+  const transport = { headersTimeout: 10_000, requestTimeout: 15_000, connectionsCheckingInterval: 5_000 }
+  function handle(request: IncomingMessage, response: ServerResponse) {
     void route(request, response).catch(() => {
       if (response.destroyed) return
       console.error('[ms-agente-mcp] Error al procesar una solicitud HTTP')
@@ -74,7 +87,10 @@ export function createHttpServer(settings: AgentSettings, provider = createLlmPr
         sendJson(response, 500, { error: 'Error interno' })
       }
     })
-  })
+  }
+  return settings.tls
+    ? createHttpsServer({ ...transport, ...settings.tls, minVersion: 'TLSv1.3', requestCert: true, rejectUnauthorized: true }, handle)
+    : createServer(transport, handle)
 }
 
 function createLlmProvider(settings: LlmSettings): LlmProvider | undefined {
